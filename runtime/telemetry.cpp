@@ -227,7 +227,11 @@ void publish(const Motion& in) {
         for (int c = 0; c < kChannels; c++) want[c] = cross_from[c] + (want[c] - cross_from[c]) * s;
     }
 
-    // Gains, then limits (3).
+    // Gains, then limits (3). `speed_gain` scales only the speed sent: SimRacingStudio's wind
+    // runs its fans from it, and a vehicle much slower than a car (a kart at 70 km/h) holds them
+    // at full from 40 km/h on, so a game's player can stretch its range. The road texture
+    // reads the speed as the game sent it.
+    want[kSpeed] *= key("speed_gain", 1.0f);
     want[kPitch] *= key("pitch_gain", 1.0f);
     want[kRoll] *= key("roll_gain", 1.0f);
     want[kYaw] *= key("yaw_gain", 1.0f);
