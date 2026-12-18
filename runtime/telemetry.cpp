@@ -77,7 +77,7 @@ void send_srs(const Motion& m) {
     put_u32(p, 172, (uint32_t)m.gear);
     put_f32(p, 176, m.pitch);
     put_f32(p, 180, m.roll);
-    put_f32(p, 184, m.yaw);
+    put_f32(p, 184, m.has_heading ? m.heading : m.yaw);
     put_f32(p, 188, m.sway_velocity);  // lateral velocity
     put_f32(p, 192, m.sway);           // lateral acceleration
     put_f32(p, 196, m.heave);          // vertical acceleration
@@ -153,8 +153,11 @@ void set_default(const char* k, float value) { g_defaults[k] = value; }
 //    motion was tame: a wave's chop held the accelerations at the limit four frames in five,
 //    a collision reached the platform as a few m/s^2 and sometimes the wrong way, and a dive
 //    off a ramp (the hull pitching at some 300 degrees a second) as a slow lean. Smoothing
-//    belongs upstream, where the game knows what is noise. The speed and the slide keep
-//    their bounds; they are not motion.
+//    belongs upstream, where the game knows what is noise. The speed keeps its bounds. The
+//    slide kept them too (10 m/s, 20 a second) as not being motion, until a rig showed that
+//    SimRacingStudio turns its yaw axis from it (traction loss): a kart's half spin swung it
+//    30 m/s each way in 0.7 s, and the bounds held it near the 6 m/s that starts the swing.
+//    `max_slide` and `slide_rate` bound it now, 0 (none) by default; `slide_gain` scales it.
 //
 // There used to be a fourth, ahead of the limits: a yaw washout, for a game that sent its
 // vehicle's heading. The heading was unwrapped and what went out was how far it had turned
@@ -238,6 +241,7 @@ void publish(const Motion& in) {
     want[kSurge] *= key("surge_gain", 1.0f);
     want[kSway] *= key("sway_gain", 1.0f);
     want[kHeave] *= key("heave_gain", 1.0f);
+    want[kSlide] *= key("slide_gain", 1.0f);
 
     // Road texture (4).
     {
@@ -317,8 +321,8 @@ void publish(const Motion& in) {
     const float max_angle = key("max_angle", 0.0f), angle_rate = key("angle_rate", 0.0f);
     const float yaw_rate = key("yaw_rate", 0.0f);
     const float max_accel = key("max_accel", 0.0f), accel_rate = key("accel_rate", 0.0f);
-    const float range[kChannels] = {1000.0f, max_angle, max_angle, max_angle, max_accel, max_accel, max_accel, 10.0f};
-    const float rate[kChannels] = {200.0f, angle_rate, angle_rate, yaw_rate, accel_rate, accel_rate, accel_rate, 20.0f};
+    const float range[kChannels] = {1000.0f, max_angle, max_angle, max_angle, max_accel, max_accel, max_accel, key("max_slide", 0.0f)};
+    const float rate[kChannels] = {200.0f, angle_rate, angle_rate, yaw_rate, accel_rate, accel_rate, accel_rate, key("slide_rate", 0.0f)};
     for (int c = 0; c < kChannels; c++) {
         // A value that is not a number holds the last one sent: whatever produced it, upstream
         // or in a game's own arithmetic, a platform must not be handed it.
@@ -344,6 +348,18 @@ void publish(const Motion& in) {
         for (int w = 0; w < 4; w++) m.suspension[w] = in.suspension[w];
     }
     m.rpm = rpm_held * level;
+    // The heading, as it is: a rig that turns all the way round follows the vehicle, and a
+    // fade would swing it back to north. Held through a pause.
+    static bool have_heading = false;
+    static float heading_held;
+    if (in.active && in.has_heading && std::isfinite(in.heading)) {
+        heading_held = in.heading;
+        have_heading = true;
+    }
+    if (have_heading) {
+        m.has_heading = true;
+        m.heading = heading_held;
+    }
     m.max_rpm = max_rpm_held;
     m.gear = gear_held;
     send_srs(m);

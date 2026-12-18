@@ -29,10 +29,21 @@ struct Motion {
     // -- the nose against the way the vehicle is moving in a slide, a spin -- and the game
     // decides when there is any. Sent as it is, eased to rest and faded like the rest.
     float yaw = 0;
+    // The vehicle's heading in degrees, -180 to 180, turning right raising it, for a rig that
+    // turns all the way round. When the game has one (has_heading) it is what the packet's
+    // yaw carries, as it is -- no fades, no limits, held through a pause -- and `yaw` above
+    // goes only to listeners. SimRacingStudio's default profiles leave their yaw effect off and
+    // turn a rig's yaw axis from the sideways velocity (traction loss) instead, so on them
+    // the heading moves nothing.
+    bool has_heading = false;
+    float heading = 0;
     float surge = 0;       // acceleration forward, m/s^2
     float sway = 0;        // acceleration to the right, m/s^2
     float heave = 0;       // acceleration up, m/s^2, without gravity: 0 at rest
-    float sway_velocity = 0;  // m/s to the right: sliding sideways
+    // m/s to the right: sliding sideways. SimRacingStudio's traction loss turns the rig's yaw
+    // axis from it: nothing up to 5.5 m/s, from 6 a swing to the axis's end, faster the larger
+    // it is (as far as 30). So a game sends it only where the vehicle really slides.
+    float sway_velocity = 0;
     // The engine, for a shaker's engine effect: revolutions a minute, the most it reaches, and
     // the gear. Sent as they are while active; the revs wind down to zero and back up with the
     // ease to rest, rather than cutting out.
