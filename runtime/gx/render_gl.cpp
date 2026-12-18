@@ -67,6 +67,7 @@ struct UniformShadow {
     float hud_push;
     float viewport[6];
     uint32_t scissor_off;      // bp[0x59]
+    uint32_t scissor_tl, scissor_br;   // bp[0x20], bp[0x21]: for a 2D draw on the HUD frame
     uint32_t psize_reg;        // bp[0x22]
     uint32_t point_tex;        // point_tex_key(): what u_points and u_point_off were sent for
     uint32_t tev_reg[4][2], tev_konst[4][2];
@@ -1376,6 +1377,41 @@ static bool samples_fullscreen_copy(const PixelState& st);
 static bool is_fullscreen_tex(uint32_t id);
 static void note_fullscreen_copies(const Batch& b);
 
+// Defined below.
+static void scissor_offset(const uint32_t* bp, int& xoff, int& yoff);
+
+// The game's scissor, for a 2D draw on the HUD frame. An eye cannot scissor in the EFB's
+// coordinates, so it used to drop the scissor for every draw -- and what a game hid with
+// one was drawn in full: an item roulette that is a reel of icons clipped to its window
+// showed the icon above the one held over the window's frame. A 2D draw's
+// vertices still know where they fall in the EFB, though: its own projection and viewport
+// put them there. So the four clip distances (u_crop, applied to the vertex as it comes) are
+// its distances inside the scissor rect, in EFB pixels times w -- exact however the HUD
+// frame is turned in the eye. A rect covering the frame gives distances of 1.
+static void hud_scissor_crop(const PixelState& st, const float* P, float* C) {
+    const uint32_t* bp = st.bp;
+    int xoff, yoff;
+    scissor_offset(bp, xoff, yoff);
+    const float x0 = (float)((int)(bp[0x20] >> 12 & 0x7FF) - xoff), y0 = (float)((int)(bp[0x20] & 0x7FF) - yoff);
+    const float x1 = (float)((int)(bp[0x21] >> 12 & 0x7FF) - xoff + 1), y1 = (float)((int)(bp[0x21] & 0x7FF) - yoff + 1);
+    memset(C, 0, 16 * sizeof(float));
+    if (x0 <= 0.0f && y0 <= 0.0f && x1 >= (float)EFB_W && y1 >= (float)EFB_H) {
+        for (int i = 0; i < 4; i++) C[12 + i] = 1.0f;
+        return;
+    }
+    // A vertex's EFB pixel: x = ax + sx * X/W, y = ay + sy * Y/W, (X, Y, W) = P * a_pos,
+    // as the flat path's viewport transform (u_vp_a) has it.
+    const float* vp = st.viewport;
+    const float sx = vp[0], sy = vp[1], ax = vp[3] - (float)xoff, ay = vp[4] - (float)yoff;
+    for (int c = 0; c < 4; c++) {
+        const float X = P[c * 4 + 0], Y = P[c * 4 + 1], W = P[c * 4 + 3];
+        C[c * 4 + 0] = (ax - x0) * W + sx * X;
+        C[c * 4 + 1] = (x1 - ax) * W - sx * X;
+        C[c * 4 + 2] = (ay - y0) * W + sy * Y;
+        C[c * 4 + 3] = (y1 - ay) * W - sy * Y;
+    }
+}
+
 // The origin that the scissor box and the viewport are both measured from, in EFB pixels.
 //
 // GX stores it halved and biased by 342, so GXSetScissorBoxOffset(0, 0) reads back as 342.
@@ -1898,11 +1934,15 @@ static void apply_state(const PixelState& st, int prim) {
     // EyePushOut: scaled about the camera like a pushed HUD element, in any layer.
     const float push_out = g_vr_active && !hud_layer ? g_cur_push_out : 1.0f;
     const float push = hud_push * push_out;
+    // A 2D draw on the HUD frame (mode 2), which the game's scissor clips: see hud_scissor_crop.
+    const bool hud_2d = g_vr_active && g_morph >= 1.0f && on_hud_frame && !flat3d && !frame_screen;
     const bool same_proj = view_held && memcmp(st.proj, u.proj, sizeof(st.proj)) == 0 &&
                            st.view_space == u.view_space && background == u.background &&
                            foreground == u.foreground && fg_layer == u.fg_layer && hud_layer == u.hud_layer &&
                            flat3d == u.flat3d && screen == u.screen && frame_screen == u.frame_screen && facing == u.facing && !restore && !u.restore &&
-                           push == u.hud_push && (!flat3d || memcmp(st.viewport, u.viewport, sizeof(st.viewport)) == 0);
+                           push == u.hud_push && (!flat3d || memcmp(st.viewport, u.viewport, sizeof(st.viewport)) == 0) &&
+                           (!hud_2d || (st.bp[0x20] == u.scissor_tl && st.bp[0x21] == u.scissor_br && st.bp[0x59] == u.scissor_off &&
+                                        memcmp(st.viewport, u.viewport, sizeof(st.viewport)) == 0));
     // Note: a draw sampling a copy of the whole frame (the water surface is one) must
     // stay in the world, however tempting its screen-space origin makes the overlay path
     // look. Sending the water through it put the water, and the racer baked into the
@@ -2030,6 +2070,11 @@ static void apply_state(const PixelState& st, int prim) {
             }
             glUniformMatrix4fv(pr.u_proj, 1, GL_FALSE, M);
             if (flat3d) glUniformMatrix4fv(pr.u_crop, 1, GL_FALSE, flat_crop);
+            if (hud_2d) {
+                float C[16];
+                hud_scissor_crop(st, P, C);
+                glUniformMatrix4fv(pr.u_crop, 1, GL_FALSE, C);
+            }
             glUniform1i(pr.u_vr, flat3d ? 5 : frame_screen ? 6 : 2);
             g_eye_layer_name = flat3d ? "hud-frame(3d)" : screen ? "eye-screen" : restore ? "eye-restore"
                              : facing ? "hud-frame(facing)" : frame_screen ? "hud-frame(screen)" : "hud-frame";
@@ -2076,6 +2121,8 @@ static void apply_state(const PixelState& st, int prim) {
         u.frame_screen = frame_screen;
         u.restore = restore;
         u.facing = facing;
+        u.scissor_tl = st.bp[0x20];
+        u.scissor_br = st.bp[0x21];
         u.hud_push = push;
     }
     // Per state, whatever the projection: see g_frame_grad.
@@ -3824,8 +3871,9 @@ bool render_execute_eye(Batch& b, unsigned fbo, int w, int h, bool do_copies) {
         draw_morph_background(P, bg);
     }
     // The same four planes keep a 3D draw composed into the HUD (EyeFlat) inside its
-    // viewport; every other draw outside the morph writes distances of 1.
-    const bool clip4 = g_clip_ok && (morph || !g_flat3d.empty());
+    // viewport, and a 2D one inside the game's scissor (hud_scissor_crop); every other draw
+    // writes distances of 1.
+    const bool clip4 = g_clip_ok;
     if (clip4 && !morph)
         for (GLenum i = 0; i < 4; i++) glEnable(kClipDistance0 + i);
 

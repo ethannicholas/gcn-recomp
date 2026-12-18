@@ -381,9 +381,10 @@ void main() {
     if (u_vr != 0) gx_clip = vec2(gl_Position.z + gl_Position.w, gl_Position.w - gl_Position.z);
     gl_ClipDistance[4] = gx_clip.x;
     gl_ClipDistance[5] = gx_clip.y;
-    // Ignored unless enabled, which the morph does, and an eye with a 3D draw composed into
-    // its HUD (u_vr 5: its own clip space, which the eye's target has no viewport to bound).
-    vec4 cd = (u_vr == 3 || u_vr == 5) ? u_crop * vec4(a_pos, 1.0) : vec4(1.0);
+    // Ignored unless enabled, which an eye does: the morph's window, a 3D draw composed
+    // into the HUD (u_vr 5: its own clip space, which the eye's target has no viewport to
+    // bound), and a 2D one on the HUD frame (u_vr 2: the game's scissor).
+    vec4 cd = (u_vr == 2 || u_vr == 3 || u_vr == 5) ? u_crop * vec4(a_pos, 1.0) : vec4(1.0);
     gl_ClipDistance[0] = cd.x;
     gl_ClipDistance[1] = cd.y;
     gl_ClipDistance[2] = cd.z;
