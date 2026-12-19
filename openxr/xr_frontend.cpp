@@ -777,8 +777,14 @@ GLuint eye_target(int e, uint32_t image) {
 }
 
 // Finishes an eye drawn into eye_target, w x h of it from the corner: on desktop GL,
-// copies it into the swapchain image. Returns a single-sampled framebuffer holding it,
-// for the mirror.
+// copies it into the swapchain image, scaled up to fill it. Returns a single-sampled
+// framebuffer holding the w x h original, for the mirror.
+//
+// The scaling is ours rather than the compositor's because a projection view whose
+// imageRect is less than its swapchain image is not shown properly by every runtime: the
+// Meta runtime over Link showed an eye held at half size as black, with stale fragments
+// flickering in it. The world skewing and flattening for a few seconds after a hitch, while
+// the resolution climbed back from half, is most likely the same thing (2026-12-18).
 GLuint eye_finish(int e, uint32_t image, int w, int h) {
     const auto& eye = g_xr.eyes[e];
 #ifdef GCN_GL_ES
@@ -795,7 +801,8 @@ GLuint eye_finish(int e, uint32_t image, int w, int h) {
     }
     glBindFramebuffer(GL_READ_FRAMEBUFFER, src);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, eye.fbos[image]);
-    glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    const bool full = w == eye.w && h == eye.h;
+    glBlitFramebuffer(0, 0, w, h, 0, 0, eye.w, eye.h, GL_COLOR_BUFFER_BIT, full ? GL_NEAREST : GL_LINEAR);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     return src;
 #endif
@@ -1375,9 +1382,10 @@ void log_thread_sched() {
 // the guest, so the game slows and its sound runs dry. The eyes' GPU time is measured
 // every game frame (timer queries, read a few frames late from a ring so that measuring
 // stalls nothing), and when a frame goes over the budget the next ones are drawn into a
-// smaller part of each eye's image, which the projection layer tells the compositor to
-// scale up. The size drops at once to what would have fitted, taking the cost to go with
-// the pixel count, and comes back a step at a time once there is room.
+// smaller part of each eye's image, which is scaled up to fill the image before it is
+// submitted (eye_finish; GL ES still hands the compositor the smaller rect). The size
+// drops at once to what would have fitted, taking the cost to go with the pixel count, and
+// comes back a step at a time once there is room.
 struct EyeResolution {
     float scale = 1.0f;         // of each side
     double sum_ms = 0.0, max_ms = 0.0, scale_sum = 0.0, scale_min = 1.0;
@@ -1772,6 +1780,10 @@ void run() {
                         if (b) gx::render_execute_eye(*b, eye_target(e, ei), w, h, e == 0);
                         const GLuint shown = eye_finish(e, ei, w, h);
                         if (e == 0 && g_xr.plat.mirror) g_xr.plat.mirror(shown, w, h);
+#ifndef GCN_GL_ES
+                        w = eye.w;   // eye_finish filled the image
+                        h = eye.h;
+#endif
                         glFlush();
                     }
                     XrSwapchainImageReleaseInfo eri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
